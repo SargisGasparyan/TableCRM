@@ -4,9 +4,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ClientSearch } from "./ClientSearch";
 import { SelectField } from "./SelectField";
 import { ProductSelector } from "./ProductSelector";
-import { Client, Product } from "@/types/tablecrm";
+import {
+  Client,
+  Product,
+  SalesDocumentPayload,
+  SalesDocument,
+} from "@/types/tablecrm";
 import { toast } from "sonner";
 import { ShoppingCart, Send, CheckCircle2 } from "lucide-react";
+import { TableCRMApi } from "@/lib/api";
 
 interface OrderFormProps {
   token: string;
@@ -43,8 +49,8 @@ export function OrderForm({ token }: OrderFormProps) {
   ];
 
   const handleSubmit = async (post: boolean = false) => {
-    if (!accountId || !organizationId || !warehouseId || !priceTypeId) {
-      toast.error("Заполните все обязательные поля");
+    if (!organizationId) {
+      toast.error("Выберите организацию");
       return;
     }
 
@@ -56,34 +62,61 @@ export function OrderForm({ token }: OrderFormProps) {
     setIsSubmitting(true);
 
     try {
-      const payload = {
-        account_id: parseInt(accountId),
-        organization_id: parseInt(organizationId),
-        warehouse_id: parseInt(warehouseId),
-        price_type_id: parseInt(priceTypeId),
-        client_id: client?.id,
-        client_phone: client?.phone,
-        items: products.map(p => ({
-          product_id: p.id,
-          quantity: p.quantity || 1,
-          price: p.price,
-          total: p.total || p.price,
-        })),
-        total_amount: products.reduce((sum, p) => sum + (p.total || 0), 0),
-        post,
+      const api = new TableCRMApi(token);
+      const now = Math.floor(Date.now() / 1000);
+      const totalSum = products.reduce(
+        (sum, p) => sum + (p.total || p.price * (p.quantity || 1)),
+        0
+      );
+
+      // Создаем минимальный payload для создания заказа
+      // Отправляем только обязательные поля, остальное генерируется сервером
+      const order: Record<string, unknown> = {
+        operation: "Заказ",
+        status: post, // true для "Создать и провести", false для "Создать продажи"
+        organization: parseInt(organizationId),
+        token: token, // Добавляем токен в payload на случай, если API требует его в теле запроса
+        goods: products.map((p) => {
+          const good: Record<string, unknown> = {
+            price: p.price,
+            quantity: p.quantity || 1,
+            nomenclature: p.id.toString(), // API принимает строку или число
+            nomenclature_name: p.name,
+            unit: 116, // Default unit ID
+            unit_name: p.unit || "шт",
+          };
+          if (priceTypeId) {
+            good.price_type = parseInt(priceTypeId);
+          }
+          return good;
+        }),
       };
 
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      console.log("Order payload:", payload);
-      
-      toast.success(
-        post ? "Заказ создан и проведен!" : "Заказ создан!",
-        {
-          description: `Сумма заказа: ${payload.total_amount} ₽`
+      // Добавляем склад, если выбран
+      if (warehouseId) {
+        order.warehouse = parseInt(warehouseId);
+      }
+
+      // Добавляем контрагента, если выбран
+      if (client?.id) {
+        order.contragent = client.id;
+        if (client.name) {
+          order.contragent_name = client.name;
         }
-      );
+      }
+
+      // Добавляем дату (опционально, может быть null)
+      order.dated = now;
+
+      // API ожидает массив документов напрямую, а не объект с result
+      const payload: unknown[] = [order];
+
+      console.log("Sending payload:", JSON.stringify(payload, null, 2));
+      await api.createSalesDocument(payload);
+
+      toast.success(post ? "Заказ создан и проведен!" : "Заказ создан!", {
+        description: `Сумма заказа: ${totalSum} ₽`,
+      });
 
       // Reset form
       setClient(null);
@@ -93,7 +126,49 @@ export function OrderForm({ token }: OrderFormProps) {
       setPriceTypeId("");
       setProducts([]);
     } catch (error) {
-      toast.error("Ошибка при создании заказа");
+      console.error("Error creating order:", error);
+      let errorMessage = "Ошибка при создании заказа";
+
+      if (error instanceof Error) {
+        try {
+          const errorData = JSON.parse(error.message);
+          if (errorData.detail) {
+            if (typeof errorData.detail === "string") {
+              errorMessage = errorData.detail;
+            } else if (
+              Array.isArray(errorData.detail) &&
+              errorData.detail.length > 0
+            ) {
+              errorMessage = errorData.detail[0].msg || errorMessage;
+            }
+          }
+        } catch {
+          // Если не JSON, проверяем статус код
+          if (
+            error.message.includes("403") ||
+            error.message.includes("Forbidden")
+          ) {
+            errorMessage = "Доступ запрещен. Проверьте токен и права доступа.";
+          } else if (error.message.includes("422")) {
+            errorMessage =
+              "Ошибка валидации данных. Проверьте заполненные поля.";
+          } else if (
+            error.message.includes("401") ||
+            error.message.includes("Unauthorized")
+          ) {
+            errorMessage = "Неверный токен авторизации.";
+          } else {
+            errorMessage = error.message;
+          }
+        }
+      }
+
+      toast.error("Ошибка при создании заказа", {
+        description:
+          errorMessage.length > 150
+            ? errorMessage.substring(0, 150) + "..."
+            : errorMessage,
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -110,10 +185,7 @@ export function OrderForm({ token }: OrderFormProps) {
             </CardTitle>
           </CardHeader>
           <CardContent className="pt-6 space-y-6">
-            <ClientSearch
-              onClientSelect={setClient}
-              selectedClient={client}
-            />
+            <ClientSearch onClientSelect={setClient} selectedClient={client} />
 
             <SelectField
               label="Счет"
@@ -135,11 +207,10 @@ export function OrderForm({ token }: OrderFormProps) {
 
             <SelectField
               label="Склад"
-              placeholder="Выберите склад"
+              placeholder="Выберите склад (необязательно)"
               value={warehouseId}
               onValueChange={setWarehouseId}
               options={warehouses}
-              required
             />
 
             <SelectField
@@ -167,7 +238,7 @@ export function OrderForm({ token }: OrderFormProps) {
               className="flex-1"
             >
               <Send className="h-4 w-4 mr-2" />
-              Создать
+              Создать продажи
             </Button>
             <Button
               onClick={() => handleSubmit(true)}

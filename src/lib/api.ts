@@ -1,4 +1,14 @@
-import { Account, Organization, Warehouse, PriceType, Product, Client, OrderPayload } from "@/types/tablecrm";
+import {
+  Account,
+  Organization,
+  Warehouse,
+  PriceType,
+  Product,
+  Client,
+  OrderPayload,
+  SalesDocumentPayload,
+  CreateSalesDocumentPayload,
+} from "@/types/tablecrm";
 
 const BASE_URL = "https://app.tablecrm.com/api/v1";
 
@@ -9,18 +19,31 @@ export class TableCRMApi {
     this.token = token;
   }
 
-  private async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
-    const url = `${BASE_URL}${endpoint}?token=${this.token}`;
+  private async request<T>(
+    endpoint: string,
+    options?: RequestInit
+  ): Promise<T> {
+    const url = `${BASE_URL}${endpoint}`;
     const response = await fetch(url, {
       ...options,
       headers: {
         "Content-Type": "application/json",
+        Authorization: `Bearer ${this.token}`,
         ...options?.headers,
       },
     });
 
     if (!response.ok) {
-      throw new Error(`API request failed: ${response.statusText}`);
+      let errorMessage = `API request failed: ${response.statusText}`;
+      try {
+        const errorData = await response.json();
+        if (errorData) {
+          errorMessage = JSON.stringify(errorData, null, 2);
+        }
+      } catch (e) {
+        // If response is not JSON, use status text
+      }
+      throw new Error(errorMessage);
     }
 
     return response.json();
@@ -52,6 +75,19 @@ export class TableCRMApi {
   }
 
   async createOrder(payload: OrderPayload): Promise<any> {
+    return this.request("/docs_sales/", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async createSalesDocument(
+    payload:
+      | SalesDocumentPayload
+      | CreateSalesDocumentPayload
+      | { result: unknown[] }
+      | unknown[]
+  ): Promise<any> {
     return this.request("/docs_sales/", {
       method: "POST",
       body: JSON.stringify(payload),
